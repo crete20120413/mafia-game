@@ -268,6 +268,39 @@ export function setupSocketHandlers(io: Server): void {
       }
     });
 
+    socket.on("request_room_state", () => {
+      const roomCode = playerRooms.get(socket.id);
+      if (!roomCode) return;
+      const room = getRoom(roomCode);
+      if (!room) return;
+
+      const player = room.players.get(socket.id);
+      if (!player) return;
+
+      socket.emit("room_joined", {
+        roomCode: room.roomCode,
+        playerId: socket.id,
+        roomState: getRoomPublicState(room, socket.id),
+      });
+
+      if (room.status === "playing" && player.role) {
+        const roleInfo = ROLE_DEFINITIONS[player.role];
+        const mafiaTeam =
+          player.team === "mafia"
+            ? Array.from(room.players.values())
+                .filter((p) => p.team === "mafia")
+                .map((p) => ({ id: p.id, name: p.name, role: p.role }))
+            : undefined;
+        socket.emit("role_assigned", {
+          role: player.role,
+          team: player.team,
+          description: roleInfo?.description,
+          ability: roleInfo?.ability,
+          mafiaTeam,
+        });
+      }
+    });
+
     socket.on("disconnect", () => {
       const roomCode = playerRooms.get(socket.id);
       playerRooms.delete(socket.id);

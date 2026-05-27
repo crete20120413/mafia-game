@@ -162,6 +162,8 @@ export default function Game() {
   useEffect(() => {
     if (!socket) return;
 
+    socket.emit("request_room_state");
+
     const onRoomJoined = (data: { playerId: string; roomState: RoomState }) => {
       setMyId(data.playerId);
       setRoomState(data.roomState);

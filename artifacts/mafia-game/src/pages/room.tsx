@@ -115,6 +115,8 @@ export default function Room() {
     socket.on("chat_message", onChatMessage);
     socket.on("error", onError);
 
+    socket.emit("request_room_state");
+
     return () => {
       socket.off("room_joined", onRoomJoined);
       socket.off("room_update", onRoomUpdate);
