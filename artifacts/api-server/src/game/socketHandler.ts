@@ -1,0 +1,413 @@
+import { Server, Socket } from "socket.io";
+import {
+  createRoom,
+  getRoom,
+  joinRoom,
+  removePlayer,
+  updateSettings,
+  startGame,
+  processNightActions,
+  processVote,
+  checkWinCondition,
+  getRoomPublicState,
+} from "./gameManager.js";
+import { RoleName, ROLE_DEFINITIONS } from "./types.js";
+import { logger } from "../lib/logger.js";
+
+const NIGHT_DURATION = 30000;
+const DAY_DURATION = 60000;
+const VOTE_DURATION = 30000;
+
+const playerRooms = new Map<string, string>();
+
+export function setupSocketHandlers(io: Server): void {
+  io.on("connection", (socket: Socket) => {
+    logger.info({ socketId: socket.id }, "Client connected");
+
+    socket.on("create_room", ({ playerName }: { playerName: string }) => {
+      try {
+        const room = createRoom(socket.id, playerName);
+        playerRooms.set(socket.id, room.roomCode);
+        socket.join(room.roomCode);
+        socket.emit("room_joined", {
+          roomCode: room.roomCode,
+          playerId: socket.id,
+          roomState: getRoomPublicState(room, socket.id),
+        });
+        socket.emit("role_info", { role: undefined });
+        logger.info({ roomCode: room.roomCode, playerName }, "Room created");
+      } catch (err) {
+        socket.emit("error", { message: "방 생성에 실패했습니다." });
+      }
+    });
+
+    socket.on("join_room", ({ roomCode, playerName }: { roomCode: string; playerName: string }) => {
+      const result = joinRoom(roomCode.toUpperCase(), socket.id, playerName);
+      if (!result.success) {
+        socket.emit("error", { message: result.error });
+        return;
+      }
+      playerRooms.set(socket.id, roomCode.toUpperCase());
+      socket.join(roomCode.toUpperCase());
+      socket.emit("room_joined", {
+        roomCode: roomCode.toUpperCase(),
+        playerId: socket.id,
+        roomState: getRoomPublicState(result.room!, socket.id),
+      });
+      io.to(roomCode.toUpperCase()).emit("room_update", getRoomPublicState(result.room!, undefined));
+      logger.info({ roomCode, playerName }, "Player joined room");
+    });
+
+    socket.on("update_settings", ({
+      mafiaCount,
+      neutralCount,
+      selectedMafiaRoles,
+      selectedNeutralRoles,
+    }: {
+      mafiaCount: number;
+      neutralCount: number;
+      selectedMafiaRoles: RoleName[];
+      selectedNeutralRoles: RoleName[];
+    }) => {
+      const roomCode = playerRooms.get(socket.id);
+      if (!roomCode) return;
+      const room = getRoom(roomCode);
+      if (!room || room.hostId !== socket.id) return;
+
+      const result = updateSettings(roomCode, mafiaCount, neutralCount, selectedMafiaRoles, selectedNeutralRoles);
+      if (!result.success) {
+        socket.emit("error", { message: result.error });
+        return;
+      }
+      io.to(roomCode).emit("room_update", getRoomPublicState(room));
+    });
+
+    socket.on("start_game", () => {
+      const roomCode = playerRooms.get(socket.id);
+      if (!roomCode) return;
+      const room = getRoom(roomCode);
+      if (!room || room.hostId !== socket.id) return;
+      if (room.players.size < 4) {
+        socket.emit("error", { message: "게임을 시작하려면 최소 4명이 필요합니다." });
+        return;
+      }
+
+      startGame(room);
+      io.to(roomCode).emit("game_started", getRoomPublicState(room));
+
+      room.players.forEach((player, playerId) => {
+        const roleInfo = player.role ? ROLE_DEFINITIONS[player.role] : undefined;
+        const mafiaTeam =
+          player.team === "mafia"
+            ? Array.from(room.players.values())
+                .filter((p) => p.team === "mafia")
+                .map((p) => ({ id: p.id, name: p.name, role: p.role }))
+            : undefined;
+
+        io.to(playerId).emit("role_assigned", {
+          role: player.role,
+          team: player.team,
+          description: roleInfo?.description,
+          ability: roleInfo?.ability,
+          mafiaTeam,
+        });
+      });
+
+      startNightPhase(io, roomCode);
+    });
+
+    socket.on("night_action", ({ targetId }: { targetId: string | null }) => {
+      const roomCode = playerRooms.get(socket.id);
+      if (!roomCode) return;
+      const room = getRoom(roomCode);
+      if (!room || room.phase !== "night") return;
+
+      const player = room.players.get(socket.id);
+      if (!player || !player.isAlive) return;
+
+      switch (player.role) {
+        case "마피아":
+        case "스파이":
+        case "암살자":
+          if (targetId) room.nightActions.mafiaTarget = targetId;
+          if (player.role === "암살자" && targetId) room.nightActions.assassinTarget = targetId;
+          break;
+        case "의사":
+          if (targetId) room.nightActions.doctorTarget = targetId;
+          break;
+        case "경찰":
+          if (targetId) room.nightActions.policeTarget = targetId;
+          break;
+        case "연쇄살인마":
+          if (targetId) room.nightActions.serialKillerTarget = targetId;
+          break;
+      }
+
+      socket.emit("action_confirmed", { message: "행동이 제출되었습니다." });
+    });
+
+    socket.on("vote", ({ targetId }: { targetId: string | null }) => {
+      const roomCode = playerRooms.get(socket.id);
+      if (!roomCode) return;
+      const room = getRoom(roomCode);
+      if (!room || room.phase !== "vote") return;
+
+      const player = room.players.get(socket.id);
+      if (!player || !player.isAlive) return;
+
+      if (targetId === null) {
+        room.votes.delete(socket.id);
+      } else {
+        room.votes.set(socket.id, targetId);
+      }
+
+      const voteCount = room.votes.size;
+      const aliveCount = Array.from(room.players.values()).filter((p) => p.isAlive).length;
+
+      io.to(roomCode).emit("vote_update", {
+        votes: Object.fromEntries(room.votes),
+        voteCount,
+        aliveCount,
+      });
+    });
+
+    socket.on("reporter_reveal", ({ targetId }: { targetId: string }) => {
+      const roomCode = playerRooms.get(socket.id);
+      if (!roomCode) return;
+      const room = getRoom(roomCode);
+      if (!room || room.phase !== "day") return;
+
+      const player = room.players.get(socket.id);
+      if (!player || !player.isAlive || player.role !== "기자") return;
+      if (room.reporterReveal) return;
+
+      const target = room.players.get(targetId);
+      if (!target || !target.isAlive || !target.role) return;
+
+      room.reporterReveal = {
+        reporterId: socket.id,
+        targetId,
+        role: target.role,
+      };
+
+      io.to(roomCode).emit("reporter_revealed", {
+        reporterName: player.name,
+        targetName: target.name,
+        role: target.role,
+        team: target.team,
+      });
+    });
+
+    socket.on("chat", ({ message }: { message: string }) => {
+      const roomCode = playerRooms.get(socket.id);
+      if (!roomCode) return;
+      const room = getRoom(roomCode);
+      if (!room) return;
+
+      const player = room.players.get(socket.id);
+      if (!player) return;
+
+      const canChat =
+        room.phase === "day" ||
+        room.phase === "vote" ||
+        room.phase === "waiting" ||
+        (room.phase === "night" && player.team === "mafia");
+
+      if (!canChat && player.isAlive) {
+        socket.emit("error", { message: "지금은 채팅할 수 없습니다." });
+        return;
+      }
+
+      if (room.phase === "night" && player.team === "mafia") {
+        room.players.forEach((p, pid) => {
+          if (p.team === "mafia") {
+            io.to(pid).emit("chat_message", {
+              senderId: socket.id,
+              senderName: `[마피아] ${player.name}`,
+              message,
+              timestamp: Date.now(),
+              isMafiaChat: true,
+            });
+          }
+        });
+      } else {
+        io.to(roomCode).emit("chat_message", {
+          senderId: socket.id,
+          senderName: player.name,
+          message,
+          timestamp: Date.now(),
+          isMafiaChat: false,
+          isDead: !player.isAlive,
+        });
+      }
+    });
+
+    socket.on("disconnect", () => {
+      const roomCode = playerRooms.get(socket.id);
+      playerRooms.delete(socket.id);
+
+      if (roomCode) {
+        const room = removePlayer(roomCode, socket.id);
+        if (room) {
+          io.to(roomCode).emit("room_update", getRoomPublicState(room));
+          io.to(roomCode).emit("chat_message", {
+            senderId: "system",
+            senderName: "시스템",
+            message: "플레이어가 퇴장했습니다.",
+            timestamp: Date.now(),
+          });
+        }
+      }
+      logger.info({ socketId: socket.id }, "Client disconnected");
+    });
+  });
+}
+
+function startNightPhase(io: Server, roomCode: string): void {
+  const room = getRoom(roomCode);
+  if (!room) return;
+
+  room.phase = "night";
+  room.reporterReveal = undefined;
+  io.to(roomCode).emit("phase_change", {
+    phase: "night",
+    round: room.round,
+    duration: NIGHT_DURATION,
+    roomState: getRoomPublicState(room),
+  });
+
+  room.phaseTimer = setTimeout(() => {
+    endNightPhase(io, roomCode);
+  }, NIGHT_DURATION);
+}
+
+function endNightPhase(io: Server, roomCode: string): void {
+  const room = getRoom(roomCode);
+  if (!room) return;
+
+  const messages = processNightActions(room);
+  room.lastNightResult = messages;
+
+  messages.forEach((msg) => room.log.push(`[${room.round}라운드 밤] ${msg}`));
+
+  const winResult = checkWinCondition(room);
+  if (winResult.gameOver) {
+    endGame(io, roomCode, winResult.winner!, winResult.winnerTeam!);
+    return;
+  }
+
+  const police = Array.from(room.players.values()).find((p) => p.role === "경찰" && p.isAlive);
+  if (police && room.nightActions.policeResult) {
+    const result = room.nightActions.policeResult;
+    const target = room.players.get(result.targetId);
+    if (target) {
+      io.to(police.id).emit("police_result", {
+        targetName: target.name,
+        isMafia: result.isMafia,
+      });
+    }
+  }
+
+  io.to(roomCode).emit("night_result", {
+    messages,
+    roomState: getRoomPublicState(room),
+  });
+
+  startDayPhase(io, roomCode);
+}
+
+function startDayPhase(io: Server, roomCode: string): void {
+  const room = getRoom(roomCode);
+  if (!room) return;
+
+  room.phase = "day";
+  room.votes = new Map();
+  io.to(roomCode).emit("phase_change", {
+    phase: "day",
+    round: room.round,
+    duration: DAY_DURATION,
+    roomState: getRoomPublicState(room),
+  });
+
+  room.phaseTimer = setTimeout(() => {
+    startVotePhase(io, roomCode);
+  }, DAY_DURATION);
+}
+
+function startVotePhase(io: Server, roomCode: string): void {
+  const room = getRoom(roomCode);
+  if (!room) return;
+
+  room.phase = "vote";
+  room.votes = new Map();
+  io.to(roomCode).emit("phase_change", {
+    phase: "vote",
+    round: room.round,
+    duration: VOTE_DURATION,
+    roomState: getRoomPublicState(room),
+  });
+
+  room.phaseTimer = setTimeout(() => {
+    endVotePhase(io, roomCode);
+  }, VOTE_DURATION);
+}
+
+function endVotePhase(io: Server, roomCode: string): void {
+  const room = getRoom(roomCode);
+  if (!room) return;
+
+  const result = processVote(room);
+  result.messages.forEach((msg) => room.log.push(`[${room.round}라운드 낮] ${msg}`));
+
+  if (result.eliminated?.role === "광대") {
+    io.to(roomCode).emit("vote_result", {
+      messages: [...result.messages, "광대가 처형되어 광대의 승리입니다!"],
+      roomState: getRoomPublicState(room),
+      jokerWin: true,
+    });
+    endGame(io, roomCode, "광대", "neutral");
+    return;
+  }
+
+  io.to(roomCode).emit("vote_result", {
+    messages: result.messages,
+    isTie: result.isTie,
+    eliminated: result.eliminated
+      ? { id: result.eliminated.id, name: result.eliminated.name, role: result.eliminated.role }
+      : null,
+    roomState: getRoomPublicState(room),
+  });
+
+  const winResult = checkWinCondition(room);
+  if (winResult.gameOver) {
+    endGame(io, roomCode, winResult.winner!, winResult.winnerTeam!);
+    return;
+  }
+
+  room.round++;
+  startNightPhase(io, roomCode);
+}
+
+function endGame(io: Server, roomCode: string, winner: string, winnerTeam: string): void {
+  const room = getRoom(roomCode);
+  if (!room) return;
+
+  room.status = "finished";
+  room.phase = "finished";
+  room.winner = winner;
+
+  const allRoles = Array.from(room.players.values()).map((p) => ({
+    id: p.id,
+    name: p.name,
+    role: p.role,
+    team: p.team,
+    isAlive: p.isAlive,
+  }));
+
+  io.to(roomCode).emit("game_over", {
+    winner,
+    winnerTeam,
+    allRoles,
+    roomState: getRoomPublicState(room),
+  });
+}
