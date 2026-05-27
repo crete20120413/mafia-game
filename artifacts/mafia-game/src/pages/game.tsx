@@ -8,7 +8,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { useToast } from "@/hooks/use-toast";
-import { Skull, Moon, Sun, Vote, Send, Eye, Megaphone } from "lucide-react";
+import { Skull, Moon, Sun, Vote, Send, Eye, Megaphone, Ghost } from "lucide-react";
 
 type RoleName = "경찰" | "의사" | "시민" | "마피아" | "스파이" | "암살자" | "광대" | "기자" | "연쇄살인마";
 type Phase = "waiting" | "night" | "day" | "vote" | "result" | "finished";
@@ -59,6 +59,11 @@ interface GameOverData {
   allRoles: { id: string; name: string; role: RoleName; team: Team; isAlive: boolean }[];
 }
 
+interface SpectatorRole {
+  role: RoleName;
+  team: Team;
+}
+
 const TEAM_COLORS: Record<Team, string> = {
   citizen: "from-blue-900 to-blue-700",
   mafia: "from-red-950 to-red-800",
@@ -77,14 +82,32 @@ const TEAM_TEXT: Record<Team, string> = {
   neutral: "중립",
 };
 
+const ROLE_BADGE_COLORS: Record<Team, string> = {
+  citizen: "bg-blue-900 text-blue-300",
+  mafia: "bg-red-900 text-red-300",
+  neutral: "bg-amber-900 text-amber-300",
+};
+
 const PHASE_INFO: Record<string, { label: string; icon: React.ReactNode; color: string }> = {
   night: { label: "밤", icon: <Moon className="w-5 h-5" />, color: "text-indigo-400" },
-  day: { label: "낮", icon: <Sun className="w-5 h-5" />, color: "text-yellow-400" },
+  day: { label: "낮 — 회의", icon: <Sun className="w-5 h-5" />, color: "text-yellow-400" },
   vote: { label: "투표", icon: <Vote className="w-5 h-5" />, color: "text-orange-400" },
   finished: { label: "게임 종료", icon: <Skull className="w-5 h-5" />, color: "text-slate-400" },
 };
 
 const NIGHT_ACTION_ROLES: RoleName[] = ["마피아", "스파이", "암살자", "의사", "경찰", "연쇄살인마"];
+
+const ROLE_ICONS: Record<RoleName, string> = {
+  경찰: "🔍",
+  의사: "🏥",
+  시민: "👤",
+  마피아: "💀",
+  스파이: "🕵",
+  암살자: "🔪",
+  광대: "🎭",
+  기자: "📰",
+  연쇄살인마: "⚡",
+};
 
 export default function Game() {
   const { roomCode } = useParams<{ roomCode: string }>();
@@ -110,6 +133,7 @@ export default function Game() {
   const [reporterUsed, setReporterUsed] = useState(false);
   const [showReporterPicker, setShowReporterPicker] = useState(false);
   const [phaseMessages, setPhaseMessages] = useState<string[]>([]);
+  const [spectatorRoles, setSpectatorRoles] = useState<Record<string, SpectatorRole>>({});
 
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const chatEndRef = useRef<HTMLDivElement>(null);
@@ -173,14 +197,14 @@ export default function Game() {
         setMessages(prev => [...prev, {
           senderId: "system",
           senderName: "시스템",
-          message: `── ${data.round}라운드 낮이 시작되었습니다 ──`,
+          message: `── ${data.round}라운드 낮 회의가 시작되었습니다. 자유롭게 토론하세요! ──`,
           timestamp: Date.now(),
         }]);
       } else if (data.phase === "vote") {
         setMessages(prev => [...prev, {
           senderId: "system",
           senderName: "시스템",
-          message: "── 투표 시간입니다 ──",
+          message: "── 투표 시간입니다. 처형할 플레이어를 선택하세요 ──",
           timestamp: Date.now(),
         }]);
       }
@@ -238,6 +262,14 @@ export default function Game() {
       setRoomState(state);
     };
 
+    const onSpectatorRoles = (data: { allRoles: { id: string; name: string; role: RoleName; team: Team; isAlive: boolean }[] }) => {
+      const map: Record<string, SpectatorRole> = {};
+      data.allRoles.forEach(p => {
+        map[p.id] = { role: p.role, team: p.team };
+      });
+      setSpectatorRoles(map);
+    };
+
     socket.on("room_joined", onRoomJoined);
     socket.on("role_assigned", onRoleAssigned);
     socket.on("phase_change", onPhaseChange);
@@ -250,6 +282,7 @@ export default function Game() {
     socket.on("game_over", onGameOver);
     socket.on("chat_message", onChatMessage);
     socket.on("room_update", onRoomUpdate);
+    socket.on("spectator_roles", onSpectatorRoles);
 
     return () => {
       socket.off("room_joined", onRoomJoined);
@@ -264,11 +297,13 @@ export default function Game() {
       socket.off("game_over", onGameOver);
       socket.off("chat_message", onChatMessage);
       socket.off("room_update", onRoomUpdate);
+      socket.off("spectator_roles", onSpectatorRoles);
     };
   }, [socket, startTimer, toast]);
 
   const myPlayer = roomState?.players.find(p => p.id === myId);
   const isAlive = myPlayer?.isAlive ?? true;
+  const isSpectator = !isAlive && phase !== "finished" && phase !== "waiting";
 
   const handleNightAction = (targetId: string) => {
     setSelectedTarget(targetId);
@@ -304,15 +339,24 @@ export default function Game() {
 
   const canAct = isAlive && phase === "night" && !actionSubmitted && myRole && NIGHT_ACTION_ROLES.includes(myRole.role);
   const canVote = isAlive && phase === "vote";
-  const canChat = phase === "day" || phase === "vote" || (phase === "night" && myRole?.team === "mafia");
+  const canChat = !isAlive || phase === "day" || phase === "vote" || (phase === "night" && myRole?.team === "mafia");
 
   const phaseDisplay = PHASE_INFO[phase] ?? PHASE_INFO.night;
 
-  // Vote tallies
   const voteCounts: Record<string, number> = {};
   for (const vid of Object.values(votes)) {
     voteCounts[vid] = (voteCounts[vid] ?? 0) + 1;
   }
+
+  const chatPanelTitle = () => {
+    if (isSpectator) return { label: "관전자 채팅", color: "text-slate-400", badge: null };
+    if (phase === "night" && myRole?.team === "mafia") return { label: "마피아 채널", color: "text-red-400", badge: <Badge className="bg-red-900 text-red-300 border-0 text-xs ml-1">비밀</Badge> };
+    if (phase === "day") return { label: "낮 회의 채팅", color: "text-yellow-300", badge: <Badge className="bg-yellow-900 text-yellow-300 border-0 text-xs ml-1">토론 중</Badge> };
+    if (phase === "vote") return { label: "최후 변론", color: "text-orange-300", badge: <Badge className="bg-orange-900 text-orange-300 border-0 text-xs ml-1">투표 중</Badge> };
+    return { label: "마을 채팅", color: "text-white", badge: null };
+  };
+
+  const chatInfo = chatPanelTitle();
 
   if (!roomState) {
     return (
@@ -348,7 +392,7 @@ export default function Game() {
                 </Badge>
               </div>
               <div className="text-6xl font-black text-white mb-4">
-                {myRole.role === "경찰" ? "🔍" : myRole.role === "의사" ? "🏥" : myRole.role === "마피아" ? "💀" : myRole.role === "스파이" ? "🕵" : myRole.role === "암살자" ? "🔪" : myRole.role === "광대" ? "🎭" : myRole.role === "기자" ? "📰" : myRole.role === "연쇄살인마" ? "⚡" : "👤"}
+                {ROLE_ICONS[myRole.role] ?? "👤"}
               </div>
               <h2 className="text-4xl font-extrabold text-white mb-3">{myRole.role}</h2>
               <p className="text-white/70 text-sm text-center mb-4">{myRole.description}</p>
@@ -435,6 +479,12 @@ export default function Game() {
           )}
 
           <div className="flex items-center gap-2">
+            {isSpectator && (
+              <div className="flex items-center gap-1 px-3 py-1 rounded-lg bg-slate-700 border border-slate-500 text-sm text-slate-300">
+                <Ghost className="w-3 h-3 text-slate-400" />
+                관전 중
+              </div>
+            )}
             {myRole && (
               <button
                 onClick={() => setShowRoleReveal(true)}
@@ -450,6 +500,26 @@ export default function Game() {
 
         {/* Players Panel */}
         <div className="lg:col-span-1 space-y-4">
+          {/* Spectator notice */}
+          {isSpectator && (
+            <motion.div
+              initial={{ opacity: 0, y: -8 }}
+              animate={{ opacity: 1, y: 0 }}
+            >
+              <Card className="bg-slate-800 border-slate-600">
+                <CardContent className="pt-4 pb-3">
+                  <div className="flex items-center gap-2 mb-2">
+                    <Ghost className="w-4 h-4 text-slate-400" />
+                    <span className="text-slate-300 text-sm font-semibold">관전자 모드</span>
+                  </div>
+                  <p className="text-slate-400 text-xs leading-relaxed">
+                    사망하여 모든 플레이어의 직업이 보입니다. 채팅으로 소통할 수 있습니다.
+                  </p>
+                </CardContent>
+              </Card>
+            </motion.div>
+          )}
+
           {/* Night results */}
           <AnimatePresence>
             {nightResults.length > 0 && (
@@ -494,6 +564,7 @@ export default function Game() {
                 const voteCount = voteCounts[player.id] ?? 0;
                 const isMafiaTeammate = myRole?.mafiaTeam?.some(m => m.id === player.id);
                 const isFinished = phase === "finished";
+                const spectatorInfo = isSpectator ? spectatorRoles[player.id] : undefined;
 
                 return (
                   <motion.div
@@ -501,28 +572,35 @@ export default function Game() {
                     layout
                     className={`flex items-center justify-between p-2 rounded-lg transition-colors ${
                       !player.isAlive
-                        ? "bg-slate-900 opacity-40"
-                        : phase === "vote" && player.isAlive && player.id !== myId
+                        ? "bg-slate-900 opacity-50"
+                        : canVote && player.isAlive && player.id !== myId
                         ? "bg-slate-800 cursor-pointer hover:bg-slate-700"
                         : "bg-slate-800"
                     } ${myVote === player.id ? "ring-2 ring-orange-500" : ""}`}
                     onClick={() => canVote && player.isAlive && player.id !== myId && handleVote(player.id)}
                     data-testid={`player-item-${player.id}`}
                   >
-                    <div className="flex items-center gap-2">
-                      {!player.isAlive && <Skull className="w-4 h-4 text-slate-600" />}
-                      <span className={`text-sm font-medium ${player.isAlive ? "text-white" : "text-slate-600 line-through"}`}>
+                    <div className="flex items-center gap-2 min-w-0">
+                      {!player.isAlive && <Skull className="w-3 h-3 text-slate-600 flex-shrink-0" />}
+                      <span className={`text-sm font-medium truncate ${player.isAlive ? "text-white" : "text-slate-600 line-through"}`}>
                         {player.name}
                       </span>
-                      {player.id === myId && <span className="text-xs text-blue-400">(나)</span>}
-                      {isMafiaTeammate && <span className="text-xs text-red-400">(마피아)</span>}
-                      {isFinished && player.role && (
+                      {player.id === myId && <span className="text-xs text-blue-400 flex-shrink-0">(나)</span>}
+                      {isMafiaTeammate && !isSpectator && <span className="text-xs text-red-400 flex-shrink-0">(마피아)</span>}
+                    </div>
+                    <div className="flex items-center gap-1 flex-shrink-0">
+                      {spectatorInfo && (
+                        <Badge className={`text-xs border-0 ${ROLE_BADGE_COLORS[spectatorInfo.team]}`}>
+                          {spectatorInfo.role}
+                        </Badge>
+                      )}
+                      {isFinished && player.role && !spectatorInfo && (
                         <Badge className="text-xs bg-slate-700 text-slate-300 border-0">{player.role}</Badge>
                       )}
+                      {phase === "vote" && player.isAlive && voteCount > 0 && (
+                        <Badge className="bg-orange-700 text-white border-0 text-xs">{voteCount}표</Badge>
+                      )}
                     </div>
-                    {phase === "vote" && player.isAlive && voteCount > 0 && (
-                      <Badge className="bg-orange-700 text-white border-0 text-xs">{voteCount}표</Badge>
-                    )}
                   </motion.div>
                 );
               })}
@@ -620,19 +698,33 @@ export default function Game() {
               </CardContent>
             </Card>
           )}
+
+          {/* Vote hint for alive non-mafia during night */}
+          {phase === "night" && isAlive && myRole && !NIGHT_ACTION_ROLES.includes(myRole.role) && (
+            <div className="text-center text-slate-600 text-xs py-2">
+              낮이 되면 투표로 마피아를 찾아내세요
+            </div>
+          )}
         </div>
 
         {/* Chat Panel */}
         <div className="lg:col-span-2">
-          <Card className="bg-slate-900 border-slate-800 h-full flex flex-col">
+          <Card className={`bg-slate-900 border-slate-800 h-full flex flex-col ${phase === "day" ? "ring-1 ring-yellow-900" : phase === "vote" ? "ring-1 ring-orange-900" : ""}`}>
             <CardHeader className="pb-3 flex-shrink-0">
-              <CardTitle className="text-white text-base flex items-center gap-2">
-                {phase === "night" && myRole?.team === "mafia" ? (
-                  <><span className="text-red-400">마피아 채널</span><Badge className="bg-red-900 text-red-300 border-0 text-xs">비밀</Badge></>
-                ) : (
-                  <span>마을 채팅</span>
-                )}
+              <CardTitle className={`text-base flex items-center ${chatInfo.color}`}>
+                {isSpectator ? <Ghost className="w-4 h-4 mr-2 text-slate-400" /> : null}
+                {chatInfo.label}
+                {chatInfo.badge}
               </CardTitle>
+              {isSpectator && (
+                <p className="text-slate-500 text-xs mt-1">유령 채팅 — 모든 플레이어에게 보입니다</p>
+              )}
+              {!isSpectator && phase === "day" && (
+                <p className="text-slate-500 text-xs mt-1">마피아를 찾아내기 위해 자유롭게 토론하세요</p>
+              )}
+              {!isSpectator && phase === "vote" && (
+                <p className="text-slate-500 text-xs mt-1">왼쪽 플레이어 목록에서 처형할 대상을 선택하세요</p>
+              )}
             </CardHeader>
             <CardContent className="flex flex-col flex-1 gap-3 min-h-0">
               <ScrollArea className="flex-1 h-[400px] lg:h-[500px] pr-2">
@@ -642,7 +734,7 @@ export default function Game() {
                       key={i}
                       initial={{ opacity: 0, x: -5 }}
                       animate={{ opacity: 1, x: 0 }}
-                      className={`text-sm ${msg.senderId === "system" ? "text-center text-slate-500 italic" : ""}`}
+                      className={`text-sm ${msg.senderId === "system" ? "text-center text-slate-500 italic py-1" : ""}`}
                     >
                       {msg.senderId !== "system" && (
                         <span className={`font-semibold ${
@@ -650,10 +742,17 @@ export default function Game() {
                           msg.isDead ? "text-slate-500" :
                           msg.senderId === myId ? "text-blue-300" : "text-slate-300"
                         }`}>
+                          {msg.isDead && (
+                            <Ghost className="w-3 h-3 inline mr-1 opacity-60" />
+                          )}
                           {msg.senderName}:{" "}
                         </span>
                       )}
-                      <span className={msg.isDead ? "text-slate-500" : msg.senderId === "system" ? "" : "text-slate-200"}>
+                      <span className={
+                        msg.isDead ? "text-slate-500 italic" :
+                        msg.senderId === "system" ? "" :
+                        "text-slate-200"
+                      }>
                         {msg.message}
                       </span>
                     </motion.div>
@@ -661,30 +760,49 @@ export default function Game() {
                   <div ref={chatEndRef} />
                 </div>
               </ScrollArea>
-              {(canChat || !isAlive) && (
+
+              {canChat ? (
                 <div className="flex gap-2 flex-shrink-0">
                   <Input
-                    placeholder={!isAlive ? "죽은 자들의 채팅..." : "메시지 입력..."}
+                    placeholder={
+                      isSpectator
+                        ? "유령 채팅 (모두에게 보임)..."
+                        : phase === "night" && myRole?.team === "mafia"
+                        ? "마피아 채팅 (마피아만 볼 수 있음)..."
+                        : phase === "day"
+                        ? "회의 내용을 입력하세요..."
+                        : phase === "vote"
+                        ? "최후 변론을 입력하세요..."
+                        : "메시지 입력..."
+                    }
                     value={chatInput}
                     onChange={e => setChatInput(e.target.value)}
                     onKeyDown={e => e.key === "Enter" && handleSendChat()}
-                    className="bg-slate-950 border-slate-700 text-white placeholder:text-slate-600"
+                    className={`bg-slate-950 border-slate-700 text-white placeholder:text-slate-600 ${
+                      isSpectator ? "border-slate-600" :
+                      phase === "day" ? "focus:border-yellow-700" :
+                      phase === "vote" ? "focus:border-orange-700" : ""
+                    }`}
                     data-testid="input-game-chat"
                   />
                   <Button
                     size="sm"
                     onClick={handleSendChat}
-                    className="bg-blue-600 hover:bg-blue-700 flex-shrink-0"
+                    className={`flex-shrink-0 ${
+                      isSpectator ? "bg-slate-700 hover:bg-slate-600" :
+                      phase === "day" ? "bg-yellow-700 hover:bg-yellow-600" :
+                      phase === "vote" ? "bg-orange-700 hover:bg-orange-600" :
+                      "bg-blue-600 hover:bg-blue-700"
+                    }`}
                     data-testid="button-send-game-chat"
                   >
                     <Send className="w-4 h-4" />
                   </Button>
                 </div>
-              )}
-              {!canChat && isAlive && phase !== "finished" && (
-                <p className="text-slate-600 text-xs text-center">
-                  {phase === "night" ? "밤에는 채팅할 수 없습니다." : ""}
-                </p>
+              ) : (
+                <div className="text-slate-600 text-xs text-center py-2 flex-shrink-0">
+                  {phase === "night" ? "밤에는 채팅할 수 없습니다 (마피아팀 제외)" : ""}
+                </div>
               )}
             </CardContent>
           </Card>

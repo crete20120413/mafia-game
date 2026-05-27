@@ -20,6 +20,19 @@ const VOTE_DURATION = 30000;
 
 const playerRooms = new Map<string, string>();
 
+function sendSpectatorRoles(io: Server, roomCode: string, playerId: string): void {
+  const room = getRoom(roomCode);
+  if (!room) return;
+  const allRoles = Array.from(room.players.values()).map((p) => ({
+    id: p.id,
+    name: p.name,
+    role: p.role,
+    team: p.team,
+    isAlive: p.isAlive,
+  }));
+  io.to(playerId).emit("spectator_roles", { allRoles });
+}
+
 export function setupSocketHandlers(io: Server): void {
   io.on("connection", (socket: Socket) => {
     logger.info({ socketId: socket.id }, "Client connected");
@@ -207,18 +220,21 @@ export function setupSocketHandlers(io: Server): void {
       const player = room.players.get(socket.id);
       if (!player) return;
 
+      const isDead = !player.isAlive;
+
       const canChat =
+        isDead ||
         room.phase === "day" ||
         room.phase === "vote" ||
         room.phase === "waiting" ||
         (room.phase === "night" && player.team === "mafia");
 
-      if (!canChat && player.isAlive) {
+      if (!canChat) {
         socket.emit("error", { message: "지금은 채팅할 수 없습니다." });
         return;
       }
 
-      if (room.phase === "night" && player.team === "mafia") {
+      if (!isDead && room.phase === "night" && player.team === "mafia") {
         room.players.forEach((p, pid) => {
           if (p.team === "mafia") {
             io.to(pid).emit("chat_message", {
@@ -227,8 +243,18 @@ export function setupSocketHandlers(io: Server): void {
               message,
               timestamp: Date.now(),
               isMafiaChat: true,
+              isDead: false,
             });
           }
+        });
+      } else if (isDead) {
+        io.to(roomCode).emit("chat_message", {
+          senderId: socket.id,
+          senderName: player.name,
+          message,
+          timestamp: Date.now(),
+          isMafiaChat: false,
+          isDead: true,
         });
       } else {
         io.to(roomCode).emit("chat_message", {
@@ -237,7 +263,7 @@ export function setupSocketHandlers(io: Server): void {
           message,
           timestamp: Date.now(),
           isMafiaChat: false,
-          isDead: !player.isAlive,
+          isDead: false,
         });
       }
     });
@@ -313,6 +339,12 @@ function endNightPhase(io: Server, roomCode: string): void {
     roomState: getRoomPublicState(room),
   });
 
+  room.players.forEach((player, playerId) => {
+    if (!player.isAlive) {
+      sendSpectatorRoles(io, roomCode, playerId);
+    }
+  });
+
   startDayPhase(io, roomCode);
 }
 
@@ -376,6 +408,12 @@ function endVotePhase(io: Server, roomCode: string): void {
       ? { id: result.eliminated.id, name: result.eliminated.name, role: result.eliminated.role }
       : null,
     roomState: getRoomPublicState(room),
+  });
+
+  room.players.forEach((player, playerId) => {
+    if (!player.isAlive) {
+      sendSpectatorRoles(io, roomCode, playerId);
+    }
   });
 
   const winResult = checkWinCondition(room);
