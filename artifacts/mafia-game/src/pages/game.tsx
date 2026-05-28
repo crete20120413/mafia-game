@@ -345,6 +345,12 @@ export default function Game() {
     socket.on("skip_status", onSkipStatus);
     socket.on("vote_complete", onVoteComplete);
 
+    const onRoomReset = (data: { roomState: RoomState }) => {
+      setLocation(`/room/${roomCode}`);
+    };
+
+    socket.on("room_reset", onRoomReset);
+
     return () => {
       socket.off("room_joined", onRoomJoined);
       socket.off("role_assigned", onRoleAssigned);
@@ -362,6 +368,7 @@ export default function Game() {
       socket.off("spectator_roles", onSpectatorRoles);
       socket.off("skip_status", onSkipStatus);
       socket.off("vote_complete", onVoteComplete);
+      socket.off("room_reset", onRoomReset);
     };
   }, [socket, startTimer, toast]);
 
@@ -395,7 +402,11 @@ export default function Game() {
   };
 
   const handlePlayAgain = () => {
-    setLocation("/");
+    const isHost = roomState?.players?.find(p => p.id === myId)?.isHost ?? false;
+    if (isHost) {
+      socket?.emit("reset_room");
+    }
+    setLocation(`/room/${roomCode}`);
   };
 
   const alivePlayers = roomState?.players.filter(p => p.isAlive && p.id !== myId) ?? [];

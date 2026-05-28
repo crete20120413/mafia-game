@@ -160,7 +160,32 @@ export function startGame(room: GameRoom): void {
   room.lastNightResult = [];
   room.sniperUsed = false;
   room.poisonedPlayerId = undefined;
+  room.assassinVictim = undefined;
+  room.reporterReveal = undefined;
+  room.skipRequests = new Set();
+  room.winner = undefined;
   assignRoles(room);
+}
+
+export function resetRoomToLobby(room: GameRoom): void {
+  room.status = "waiting";
+  room.phase = "waiting";
+  room.round = 0;
+  room.nightActions = {};
+  room.votes = new Map();
+  room.log = [];
+  room.lastNightResult = [];
+  room.sniperUsed = false;
+  room.poisonedPlayerId = undefined;
+  room.assassinVictim = undefined;
+  room.reporterReveal = undefined;
+  room.skipRequests = new Set();
+  room.winner = undefined;
+  room.players.forEach((p) => {
+    p.isAlive = true;
+    p.role = undefined;
+    p.team = undefined;
+  });
 }
 
 export function processNightActions(room: GameRoom): string[] {

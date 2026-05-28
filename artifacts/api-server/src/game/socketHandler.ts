@@ -6,6 +6,7 @@ import {
   removePlayer,
   updateSettings,
   startGame,
+  resetRoomToLobby,
   processNightActions,
   processVote,
   checkWinCondition,
@@ -103,6 +104,10 @@ export function setupSocketHandlers(io: Server): void {
       if (!roomCode) return;
       const room = getRoom(roomCode);
       if (!room || room.hostId !== socket.id) return;
+      if (room.status !== "waiting") {
+        socket.emit("error", { message: "이미 시작된 게임입니다." });
+        return;
+      }
       if (room.players.size < 4) {
         socket.emit("error", { message: "게임을 시작하려면 최소 4명이 필요합니다." });
         return;
@@ -130,6 +135,18 @@ export function setupSocketHandlers(io: Server): void {
       });
 
       startNightPhase(io, roomCode);
+    });
+
+    socket.on("reset_room", () => {
+      const roomCode = playerRooms.get(socket.id);
+      if (!roomCode) return;
+      const room = getRoom(roomCode);
+      if (!room || room.hostId !== socket.id) return;
+      if (room.status !== "finished") return;
+
+      resetRoomToLobby(room);
+      io.to(roomCode).emit("room_reset", { roomState: getRoomPublicState(room) });
+      logger.info({ roomCode }, "Room reset to lobby");
     });
 
     socket.on("night_action", ({ targetId }: { targetId: string | null }) => {
