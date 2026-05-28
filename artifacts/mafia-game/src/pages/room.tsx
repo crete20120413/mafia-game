@@ -30,6 +30,7 @@ interface RoomState {
   neutralCount: number;
   selectedMafiaRoles: RoleName[];
   selectedNeutralRoles: RoleName[];
+  selectedCitizenRoles: RoleName[];
   players: Player[];
   log: string[];
 }
@@ -55,6 +56,7 @@ const ROLE_DESCRIPTIONS: Record<RoleName, { team: string; ability: string; color
 
 const MAFIA_ROLES: RoleName[] = ["마피아", "스파이", "암살자"];
 const NEUTRAL_ROLES: RoleName[] = ["광대", "기자", "연쇄살인마"];
+const CITIZEN_SPECIAL_ROLES: RoleName[] = ["경찰", "의사"];
 
 export default function Room() {
   const { roomCode } = useParams<{ roomCode: string }>();
@@ -70,6 +72,7 @@ export default function Room() {
   const [neutralCount, setNeutralCount] = useState(0);
   const [selectedMafiaRoles, setSelectedMafiaRoles] = useState<RoleName[]>(["마피아"]);
   const [selectedNeutralRoles, setSelectedNeutralRoles] = useState<RoleName[]>([]);
+  const [selectedCitizenRoles, setSelectedCitizenRoles] = useState<RoleName[]>(["경찰", "의사"]);
   const chatEndRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -86,6 +89,7 @@ export default function Room() {
       setNeutralCount(data.roomState.neutralCount);
       setSelectedMafiaRoles(data.roomState.selectedMafiaRoles ?? ["마피아"]);
       setSelectedNeutralRoles(data.roomState.selectedNeutralRoles ?? []);
+      setSelectedCitizenRoles(data.roomState.selectedCitizenRoles ?? ["경찰", "의사"]);
     };
 
     const onRoomUpdate = (state: RoomState) => {
@@ -94,6 +98,7 @@ export default function Room() {
       setNeutralCount(state.neutralCount);
       setSelectedMafiaRoles(state.selectedMafiaRoles ?? ["마피아"]);
       setSelectedNeutralRoles(state.selectedNeutralRoles ?? []);
+      setSelectedCitizenRoles(state.selectedCitizenRoles ?? ["경찰", "의사"]);
     };
 
     const onGameStarted = (state: RoomState) => {
@@ -137,13 +142,15 @@ export default function Room() {
     newMafiaCount: number,
     newNeutralCount: number,
     newMafiaRoles: RoleName[],
-    newNeutralRoles: RoleName[]
+    newNeutralRoles: RoleName[],
+    newCitizenRoles: RoleName[]
   ) => {
     socket?.emit("update_settings", {
       mafiaCount: newMafiaCount,
       neutralCount: newNeutralCount,
       selectedMafiaRoles: newMafiaRoles,
       selectedNeutralRoles: newNeutralRoles,
+      selectedCitizenRoles: newCitizenRoles,
     });
   };
 
@@ -153,7 +160,7 @@ export default function Room() {
       : selectedMafiaRoles.filter((r) => r !== role);
     if (updated.length === 0) return;
     setSelectedMafiaRoles(updated);
-    handleSettingsChange(mafiaCount, neutralCount, updated, selectedNeutralRoles);
+    handleSettingsChange(mafiaCount, neutralCount, updated, selectedNeutralRoles, selectedCitizenRoles);
   };
 
   const handleNeutralRoleToggle = (role: RoleName, checked: boolean) => {
@@ -161,19 +168,28 @@ export default function Room() {
       ? [...selectedNeutralRoles, role]
       : selectedNeutralRoles.filter((r) => r !== role);
     setSelectedNeutralRoles(updated);
-    handleSettingsChange(mafiaCount, neutralCount, selectedMafiaRoles, updated);
+    handleSettingsChange(mafiaCount, neutralCount, selectedMafiaRoles, updated, selectedCitizenRoles);
+  };
+
+  const handleCitizenRoleToggle = (role: RoleName, checked: boolean) => {
+    const specials: RoleName[] = ["경찰", "의사"];
+    const updated = checked
+      ? [...selectedCitizenRoles.filter(r => specials.includes(r)), role]
+      : selectedCitizenRoles.filter((r) => r !== role);
+    setSelectedCitizenRoles(updated);
+    handleSettingsChange(mafiaCount, neutralCount, selectedMafiaRoles, selectedNeutralRoles, updated);
   };
 
   const handleMafiaCountChange = (val: number) => {
     const v = Math.max(1, Math.min(5, val));
     setMafiaCount(v);
-    handleSettingsChange(v, neutralCount, selectedMafiaRoles, selectedNeutralRoles);
+    handleSettingsChange(v, neutralCount, selectedMafiaRoles, selectedNeutralRoles, selectedCitizenRoles);
   };
 
   const handleNeutralCountChange = (val: number) => {
     const v = Math.max(0, Math.min(4, val));
     setNeutralCount(v);
-    handleSettingsChange(mafiaCount, v, selectedMafiaRoles, selectedNeutralRoles);
+    handleSettingsChange(mafiaCount, v, selectedMafiaRoles, selectedNeutralRoles, selectedCitizenRoles);
   };
 
   const handleStartGame = () => {
@@ -278,31 +294,19 @@ export default function Room() {
                 </CardTitle>
               </CardHeader>
               <CardContent className="space-y-6">
-                <div className="grid grid-cols-2 gap-6">
+                <div className="grid grid-cols-3 gap-4">
                   {/* Mafia Settings */}
                   <div className="space-y-3">
-                    <div className="flex items-center gap-3">
-                      <Label className="text-red-400 font-semibold w-24">마피아 수</Label>
-                      <div className="flex items-center gap-2">
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          className="w-8 h-8 p-0 border-slate-700"
-                          onClick={() => handleMafiaCountChange(mafiaCount - 1)}
-                          data-testid="button-mafia-count-decrease"
-                        >-</Button>
-                        <span className="w-6 text-center text-white font-bold">{mafiaCount}</span>
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          className="w-8 h-8 p-0 border-slate-700"
-                          onClick={() => handleMafiaCountChange(mafiaCount + 1)}
-                          data-testid="button-mafia-count-increase"
-                        >+</Button>
+                    <div className="flex items-center gap-2">
+                      <Label className="text-red-400 font-semibold">마피아 수</Label>
+                      <div className="flex items-center gap-1 ml-auto">
+                        <Button variant="outline" size="sm" className="w-7 h-7 p-0 border-slate-700" onClick={() => handleMafiaCountChange(mafiaCount - 1)} data-testid="button-mafia-count-decrease">-</Button>
+                        <span className="w-5 text-center text-white font-bold text-sm">{mafiaCount}</span>
+                        <Button variant="outline" size="sm" className="w-7 h-7 p-0 border-slate-700" onClick={() => handleMafiaCountChange(mafiaCount + 1)} data-testid="button-mafia-count-increase">+</Button>
                       </div>
                     </div>
                     <div className="space-y-2">
-                      <Label className="text-slate-400 text-xs">마피아 직업 선택</Label>
+                      <Label className="text-slate-400 text-xs">직업 선택</Label>
                       {MAFIA_ROLES.map((role) => (
                         <div key={role} className="flex items-center gap-2">
                           <Checkbox
@@ -320,28 +324,16 @@ export default function Room() {
 
                   {/* Neutral Settings */}
                   <div className="space-y-3">
-                    <div className="flex items-center gap-3">
-                      <Label className="text-amber-400 font-semibold w-24">중립 수</Label>
-                      <div className="flex items-center gap-2">
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          className="w-8 h-8 p-0 border-slate-700"
-                          onClick={() => handleNeutralCountChange(neutralCount - 1)}
-                          data-testid="button-neutral-count-decrease"
-                        >-</Button>
-                        <span className="w-6 text-center text-white font-bold">{neutralCount}</span>
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          className="w-8 h-8 p-0 border-slate-700"
-                          onClick={() => handleNeutralCountChange(neutralCount + 1)}
-                          data-testid="button-neutral-count-increase"
-                        >+</Button>
+                    <div className="flex items-center gap-2">
+                      <Label className="text-amber-400 font-semibold">중립 수</Label>
+                      <div className="flex items-center gap-1 ml-auto">
+                        <Button variant="outline" size="sm" className="w-7 h-7 p-0 border-slate-700" onClick={() => handleNeutralCountChange(neutralCount - 1)} data-testid="button-neutral-count-decrease">-</Button>
+                        <span className="w-5 text-center text-white font-bold text-sm">{neutralCount}</span>
+                        <Button variant="outline" size="sm" className="w-7 h-7 p-0 border-slate-700" onClick={() => handleNeutralCountChange(neutralCount + 1)} data-testid="button-neutral-count-increase">+</Button>
                       </div>
                     </div>
                     <div className="space-y-2">
-                      <Label className="text-slate-400 text-xs">중립 직업 선택</Label>
+                      <Label className="text-slate-400 text-xs">직업 선택</Label>
                       {NEUTRAL_ROLES.map((role) => (
                         <div key={role} className="flex items-center gap-2">
                           <Checkbox
@@ -354,6 +346,27 @@ export default function Room() {
                           <label htmlFor={`neutral-${role}`} className="text-sm text-slate-300 cursor-pointer">{role}</label>
                         </div>
                       ))}
+                    </div>
+                  </div>
+
+                  {/* Citizen Settings */}
+                  <div className="space-y-3">
+                    <Label className="text-blue-400 font-semibold block">시민팀 직업</Label>
+                    <div className="space-y-2">
+                      <Label className="text-slate-400 text-xs">특수 직업 포함</Label>
+                      {CITIZEN_SPECIAL_ROLES.map((role) => (
+                        <div key={role} className="flex items-center gap-2">
+                          <Checkbox
+                            id={`citizen-${role}`}
+                            checked={selectedCitizenRoles.includes(role)}
+                            onCheckedChange={(c) => handleCitizenRoleToggle(role, c === true)}
+                            className="border-blue-400 data-[state=checked]:bg-blue-600 data-[state=checked]:border-blue-600"
+                            data-testid={`checkbox-citizen-role-${role}`}
+                          />
+                          <label htmlFor={`citizen-${role}`} className="text-sm text-slate-300 cursor-pointer">{role}</label>
+                        </div>
+                      ))}
+                      <p className="text-slate-500 text-xs mt-1">시민은 나머지를 채웁니다</p>
                     </div>
                   </div>
                 </div>

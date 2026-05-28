@@ -134,6 +134,11 @@ export default function Game() {
   const [showReporterPicker, setShowReporterPicker] = useState(false);
   const [phaseMessages, setPhaseMessages] = useState<string[]>([]);
   const [spectatorRoles, setSpectatorRoles] = useState<Record<string, SpectatorRole>>({});
+  const [skipCount, setSkipCount] = useState(0);
+  const [skipTotal, setSkipTotal] = useState(0);
+  const [mySkipRequested, setMySkipRequested] = useState(false);
+  const [voteCompleteCountdown, setVoteCompleteCountdown] = useState<number | null>(null);
+  const voteCountdownRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const chatEndRef = useRef<HTMLDivElement>(null);
@@ -177,6 +182,25 @@ export default function Game() {
       setActionSubmitted(false);
     };
 
+    const onSkipStatus = (data: { count: number; total: number }) => {
+      setSkipCount(data.count);
+      setSkipTotal(data.total);
+    };
+
+    const onVoteComplete = (data: { countdown: number }) => {
+      setVoteCompleteCountdown(data.countdown);
+      if (voteCountdownRef.current) clearInterval(voteCountdownRef.current);
+      voteCountdownRef.current = setInterval(() => {
+        setVoteCompleteCountdown(prev => {
+          if (prev === null || prev <= 1) {
+            if (voteCountdownRef.current) clearInterval(voteCountdownRef.current);
+            return null;
+          }
+          return prev - 1;
+        });
+      }, 1000);
+    };
+
     const onPhaseChange = (data: { phase: Phase; round: number; duration: number; roomState: RoomState }) => {
       setPhase(data.phase);
       setRound(data.round);
@@ -185,6 +209,11 @@ export default function Game() {
       setActionSubmitted(false);
       setMyVote(null);
       setPhaseMessages([]);
+      setSkipCount(0);
+      setSkipTotal(0);
+      setMySkipRequested(false);
+      setVoteCompleteCountdown(null);
+      if (voteCountdownRef.current) clearInterval(voteCountdownRef.current);
       startTimer(data.duration);
 
       if (data.phase === "night") {
@@ -285,6 +314,8 @@ export default function Game() {
     socket.on("chat_message", onChatMessage);
     socket.on("room_update", onRoomUpdate);
     socket.on("spectator_roles", onSpectatorRoles);
+    socket.on("skip_status", onSkipStatus);
+    socket.on("vote_complete", onVoteComplete);
 
     return () => {
       socket.off("room_joined", onRoomJoined);
@@ -300,6 +331,8 @@ export default function Game() {
       socket.off("chat_message", onChatMessage);
       socket.off("room_update", onRoomUpdate);
       socket.off("spectator_roles", onSpectatorRoles);
+      socket.off("skip_status", onSkipStatus);
+      socket.off("vote_complete", onVoteComplete);
     };
   }, [socket, startTimer, toast]);
 
@@ -707,6 +740,45 @@ export default function Game() {
               낮이 되면 투표로 마피아를 찾아내세요
             </div>
           )}
+
+          {/* Skip Request Button (night/day only, alive players) */}
+          {isAlive && (phase === "night" || phase === "day") && (
+            <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }}>
+              <Button
+                variant="outline"
+                size="sm"
+                className={`w-full border-slate-600 text-slate-300 hover:bg-slate-700 transition-colors ${mySkipRequested ? "bg-slate-700 border-slate-400" : ""}`}
+                onClick={() => {
+                  if (mySkipRequested) return;
+                  socket?.emit("skip_request");
+                  setMySkipRequested(true);
+                }}
+                disabled={mySkipRequested}
+                data-testid="button-skip-request"
+              >
+                {mySkipRequested ? `스킵 동의 (${skipCount}/${skipTotal}명)` : `다음으로 스킵 (${skipCount}/${skipTotal}명)`}
+              </Button>
+            </motion.div>
+          )}
+
+          {/* Vote Complete Countdown */}
+          <AnimatePresence>
+            {phase === "vote" && voteCompleteCountdown !== null && (
+              <motion.div
+                initial={{ opacity: 0, scale: 0.9 }}
+                animate={{ opacity: 1, scale: 1 }}
+                exit={{ opacity: 0 }}
+              >
+                <Card className="bg-orange-950 border-orange-700">
+                  <CardContent className="pt-4 pb-3 text-center">
+                    <p className="text-orange-200 text-sm font-semibold">모두 투표 완료!</p>
+                    <p className="text-orange-100 text-2xl font-mono font-bold mt-1">{voteCompleteCountdown}초</p>
+                    <p className="text-orange-400 text-xs mt-1">후 결과 발표</p>
+                  </CardContent>
+                </Card>
+              </motion.div>
+            )}
+          </AnimatePresence>
         </div>
 
         {/* Chat Panel */}
@@ -719,7 +791,7 @@ export default function Game() {
                 {chatInfo.badge}
               </CardTitle>
               {isSpectator && (
-                <p className="text-slate-500 text-xs mt-1">유령 채팅 — 모든 플레이어에게 보입니다</p>
+                <p className="text-slate-500 text-xs mt-1">유령 채팅 — 죽은 플레이어끼리만 보입니다</p>
               )}
               {!isSpectator && phase === "day" && (
                 <p className="text-slate-500 text-xs mt-1">마피아를 찾아내기 위해 자유롭게 토론하세요</p>

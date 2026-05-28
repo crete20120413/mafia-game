@@ -35,8 +35,10 @@ export function createRoom(hostId: string, hostName: string): GameRoom {
     neutralCount: 0,
     selectedMafiaRoles: ["마피아"],
     selectedNeutralRoles: [],
+    selectedCitizenRoles: ["경찰", "의사"],
     nightActions: {},
     votes: new Map(),
+    skipRequests: new Set(),
     log: [],
     lastNightResult: [],
   };
@@ -95,7 +97,8 @@ export function updateSettings(
   mafiaCount: number,
   neutralCount: number,
   selectedMafiaRoles: RoleName[],
-  selectedNeutralRoles: RoleName[]
+  selectedNeutralRoles: RoleName[],
+  selectedCitizenRoles: RoleName[]
 ): { success: boolean; error?: string } {
   const room = rooms.get(roomCode);
   if (!room) return { success: false, error: "방을 찾을 수 없습니다." };
@@ -109,6 +112,7 @@ export function updateSettings(
   room.neutralCount = neutralCount;
   room.selectedMafiaRoles = selectedMafiaRoles;
   room.selectedNeutralRoles = selectedNeutralRoles;
+  room.selectedCitizenRoles = selectedCitizenRoles.length > 0 ? selectedCitizenRoles : ["시민"];
   return { success: true };
 }
 
@@ -129,11 +133,10 @@ export function assignRoles(room: GameRoom): void {
   const citizenCount = playerIds.length - room.mafiaCount - room.neutralCount;
   const citizenRoles: RoleName[] = [];
 
-  const hasPolice = Math.random() > 0.3 && citizenCount >= 2;
-  const hasDoctor = Math.random() > 0.3 && citizenCount >= (hasPolice ? 3 : 2);
-
-  if (hasPolice) citizenRoles.push("경찰");
-  if (hasDoctor) citizenRoles.push("의사");
+  const specialRoles = (room.selectedCitizenRoles ?? ["경찰", "의사"]).filter(r => r !== "시민");
+  for (const role of specialRoles) {
+    if (citizenRoles.length < citizenCount) citizenRoles.push(role);
+  }
   while (citizenRoles.length < citizenCount) citizenRoles.push("시민");
 
   const allRoles: RoleName[] = [...mafiaRoles, ...neutralRoles, ...citizenRoles];
@@ -324,6 +327,7 @@ export function getRoomPublicState(room: GameRoom, requesterId?: string) {
     neutralCount: room.neutralCount,
     selectedMafiaRoles: room.selectedMafiaRoles,
     selectedNeutralRoles: room.selectedNeutralRoles,
+    selectedCitizenRoles: room.selectedCitizenRoles,
     players,
     log: room.log,
     lastNightResult: room.lastNightResult,

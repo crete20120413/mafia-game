@@ -76,18 +76,20 @@ export function setupSocketHandlers(io: Server): void {
       neutralCount,
       selectedMafiaRoles,
       selectedNeutralRoles,
+      selectedCitizenRoles,
     }: {
       mafiaCount: number;
       neutralCount: number;
       selectedMafiaRoles: RoleName[];
       selectedNeutralRoles: RoleName[];
+      selectedCitizenRoles: RoleName[];
     }) => {
       const roomCode = playerRooms.get(socket.id);
       if (!roomCode) return;
       const room = getRoom(roomCode);
       if (!room || room.hostId !== socket.id) return;
 
-      const result = updateSettings(roomCode, mafiaCount, neutralCount, selectedMafiaRoles, selectedNeutralRoles);
+      const result = updateSettings(roomCode, mafiaCount, neutralCount, selectedMafiaRoles, selectedNeutralRoles, selectedCitizenRoles ?? ["경찰", "의사"]);
       if (!result.success) {
         socket.emit("error", { message: result.error });
         return;
@@ -182,6 +184,14 @@ export function setupSocketHandlers(io: Server): void {
         voteCount,
         aliveCount,
       });
+
+      if (voteCount >= aliveCount) {
+        if (room.phaseTimer) clearTimeout(room.phaseTimer);
+        io.to(roomCode).emit("vote_complete", { countdown: 3 });
+        room.phaseTimer = setTimeout(() => {
+          endVotePhase(io, roomCode);
+        }, 3000);
+      }
     });
 
     socket.on("reporter_reveal", ({ targetId }: { targetId: string }) => {
@@ -248,13 +258,17 @@ export function setupSocketHandlers(io: Server): void {
           }
         });
       } else if (isDead) {
-        io.to(roomCode).emit("chat_message", {
-          senderId: socket.id,
-          senderName: player.name,
-          message,
-          timestamp: Date.now(),
-          isMafiaChat: false,
-          isDead: true,
+        room.players.forEach((p, pid) => {
+          if (!p.isAlive) {
+            io.to(pid).emit("chat_message", {
+              senderId: socket.id,
+              senderName: player.name,
+              message,
+              timestamp: Date.now(),
+              isMafiaChat: false,
+              isDead: true,
+            });
+          }
         });
       } else {
         io.to(roomCode).emit("chat_message", {
@@ -265,6 +279,35 @@ export function setupSocketHandlers(io: Server): void {
           isMafiaChat: false,
           isDead: false,
         });
+      }
+    });
+
+    socket.on("skip_request", () => {
+      const roomCode = playerRooms.get(socket.id);
+      if (!roomCode) return;
+      const room = getRoom(roomCode);
+      if (!room) return;
+      if (room.phase !== "night" && room.phase !== "day") return;
+
+      const player = room.players.get(socket.id);
+      if (!player || !player.isAlive) return;
+
+      room.skipRequests.add(socket.id);
+
+      const aliveCount = Array.from(room.players.values()).filter((p) => p.isAlive).length;
+
+      io.to(roomCode).emit("skip_status", {
+        count: room.skipRequests.size,
+        total: aliveCount,
+      });
+
+      if (room.skipRequests.size >= aliveCount) {
+        if (room.phaseTimer) clearTimeout(room.phaseTimer);
+        if (room.phase === "night") {
+          endNightPhase(io, roomCode);
+        } else if (room.phase === "day") {
+          startVotePhase(io, roomCode);
+        }
       }
     });
 
@@ -328,6 +371,7 @@ function startNightPhase(io: Server, roomCode: string): void {
 
   room.phase = "night";
   room.reporterReveal = undefined;
+  room.skipRequests = new Set();
   io.to(roomCode).emit("phase_change", {
     phase: "night",
     round: room.round,
@@ -387,6 +431,7 @@ function startDayPhase(io: Server, roomCode: string): void {
 
   room.phase = "day";
   room.votes = new Map();
+  room.skipRequests = new Set();
   io.to(roomCode).emit("phase_change", {
     phase: "day",
     round: room.round,

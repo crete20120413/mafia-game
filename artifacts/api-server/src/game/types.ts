@@ -107,8 +107,10 @@ export interface GameRoom {
   neutralCount: number;
   selectedMafiaRoles: RoleName[];
   selectedNeutralRoles: RoleName[];
+  selectedCitizenRoles: RoleName[];
   nightActions: NightActions;
   votes: Map<string, string>;
+  skipRequests: Set<string>;
   phaseTimer?: ReturnType<typeof setTimeout>;
   log: string[];
   winner?: string;
