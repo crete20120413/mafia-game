@@ -10,7 +10,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { useToast } from "@/hooks/use-toast";
 import { Skull, Moon, Sun, Vote, Send, Eye, Megaphone, Ghost } from "lucide-react";
 
-type RoleName = "경찰" | "의사" | "시민" | "마피아" | "스파이" | "암살자" | "광대" | "기자" | "연쇄살인마";
+type RoleName = "경찰" | "의사" | "시민" | "보디가드" | "시장" | "탐정" | "마피아" | "스파이" | "암살자" | "폭탄마" | "독살자" | "저격수" | "광대" | "기자" | "연쇄살인마" | "배신자" | "생존자" | "저주받은자";
 type Phase = "waiting" | "night" | "day" | "vote" | "result" | "finished";
 type Team = "citizen" | "mafia" | "neutral";
 
@@ -34,6 +34,7 @@ interface RoomState {
   winner?: string;
   mafiaTeam?: string[];
   reporterReveal?: { reporterId: string; targetId: string; role: RoleName };
+  sniperUsed?: boolean;
 }
 
 interface ChatMessage {
@@ -57,6 +58,7 @@ interface GameOverData {
   winner: string;
   winnerTeam: string;
   allRoles: { id: string; name: string; role: RoleName; team: Team; isAlive: boolean }[];
+  bonusWinners?: { id: string; name: string; role: string }[];
 }
 
 interface SpectatorRole {
@@ -95,18 +97,27 @@ const PHASE_INFO: Record<string, { label: string; icon: React.ReactNode; color: 
   finished: { label: "게임 종료", icon: <Skull className="w-5 h-5" />, color: "text-slate-400" },
 };
 
-const NIGHT_ACTION_ROLES: RoleName[] = ["마피아", "스파이", "암살자", "의사", "경찰", "연쇄살인마"];
+const NIGHT_ACTION_ROLES: RoleName[] = ["마피아", "스파이", "암살자", "의사", "경찰", "연쇄살인마", "폭탄마", "저격수", "독살자", "보디가드"];
 
 const ROLE_ICONS: Record<RoleName, string> = {
   경찰: "🔍",
   의사: "🏥",
   시민: "👤",
+  보디가드: "🛡️",
+  시장: "🏛️",
+  탐정: "🧐",
   마피아: "💀",
   스파이: "🕵",
   암살자: "🔪",
+  폭탄마: "💣",
+  독살자: "☠️",
+  저격수: "🎯",
   광대: "🎭",
   기자: "📰",
   연쇄살인마: "⚡",
+  배신자: "🤫",
+  생존자: "🌿",
+  저주받은자: "🔮",
 };
 
 export default function Game() {
@@ -139,6 +150,10 @@ export default function Game() {
   const [mySkipRequested, setMySkipRequested] = useState(false);
   const [voteCompleteCountdown, setVoteCompleteCountdown] = useState<number | null>(null);
   const voteCountdownRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const [detectiveT1, setDetectiveT1] = useState<string | null>(null);
+  const [detectiveT2, setDetectiveT2] = useState<string | null>(null);
+  const [detectiveSubmitted, setDetectiveSubmitted] = useState(false);
+  const [showSniperPicker, setShowSniperPicker] = useState(false);
 
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const chatEndRef = useRef<HTMLDivElement>(null);
@@ -214,6 +229,10 @@ export default function Game() {
       setMySkipRequested(false);
       setVoteCompleteCountdown(null);
       if (voteCountdownRef.current) clearInterval(voteCountdownRef.current);
+      setDetectiveT1(null);
+      setDetectiveT2(null);
+      setDetectiveSubmitted(false);
+      setShowSniperPicker(false);
       startTimer(data.duration);
 
       if (data.phase === "night") {
@@ -263,6 +282,14 @@ export default function Game() {
       });
     };
 
+    const onDetectiveResult = (data: { target1Name: string; target2Name: string; sameTeam: boolean }) => {
+      toast({
+        title: "탐정 조사 결과",
+        description: `${data.target1Name}과(와) ${data.target2Name}은(는) ${data.sameTeam ? "같은 팀입니다! 🎯" : "다른 팀입니다 ❌"}`,
+        duration: 8000,
+      });
+    };
+
     const onReporterRevealed = (data: { reporterName: string; targetName: string; role: RoleName; team: Team }) => {
       const teamStr = TEAM_TEXT[data.team] ?? data.team;
       setMessages(prev => [...prev, {
@@ -308,6 +335,7 @@ export default function Game() {
     socket.on("vote_update", onVoteUpdate);
     socket.on("vote_result", onVoteResult);
     socket.on("police_result", onPoliceResult);
+    socket.on("detective_result", onDetectiveResult);
     socket.on("reporter_revealed", onReporterRevealed);
     socket.on("action_confirmed", onActionConfirmed);
     socket.on("game_over", onGameOver);
@@ -325,6 +353,7 @@ export default function Game() {
       socket.off("vote_update", onVoteUpdate);
       socket.off("vote_result", onVoteResult);
       socket.off("police_result", onPoliceResult);
+      socket.off("detective_result", onDetectiveResult);
       socket.off("reporter_revealed", onReporterRevealed);
       socket.off("action_confirmed", onActionConfirmed);
       socket.off("game_over", onGameOver);
@@ -469,6 +498,13 @@ export default function Game() {
                 <div className={`text-2xl font-bold ${gameOver.winnerTeam === "mafia" ? "text-red-400" : gameOver.winnerTeam === "citizen" ? "text-blue-400" : "text-amber-400"}`}>
                   {gameOver.winner} 승리!
                 </div>
+                {gameOver.bonusWinners && gameOver.bonusWinners.length > 0 && (
+                  <div className="mt-2 text-sm text-amber-300 space-y-0.5">
+                    {gameOver.bonusWinners.map(bw => (
+                      <div key={bw.id}>{ROLE_ICONS[bw.role as RoleName] ?? "⭐"} {bw.name}({bw.role}) 추가 승리!</div>
+                    ))}
+                  </div>
+                )}
               </div>
               <div className="space-y-2 mb-6 max-h-64 overflow-y-auto">
                 {gameOver.allRoles.map(p => (
@@ -660,23 +696,61 @@ export default function Game() {
                   <CardContent>
                     {!NIGHT_ACTION_ROLES.includes(myRole.role) ? (
                       <p className="text-slate-400 text-xs">마피아를 조심하세요. 낮에 투표로 밝혀내세요!</p>
+                    ) : myRole.role === "탐정" ? (
+                      detectiveSubmitted ? (
+                        <p className="text-green-400 text-sm">조사가 제출되었습니다.</p>
+                      ) : (
+                        <div className="space-y-2">
+                          <p className="text-slate-300 text-xs mb-1">두 플레이어가 같은 팀인지 확인합니다. 각각 선택하세요:</p>
+                          <p className="text-indigo-300 text-xs">첫 번째: {detectiveT1 ? alivePlayers.find(p => p.id === detectiveT1)?.name ?? "?" : "미선택"}</p>
+                          <p className="text-indigo-300 text-xs">두 번째: {detectiveT2 ? alivePlayers.find(p => p.id === detectiveT2)?.name ?? "?" : "미선택"}</p>
+                          {alivePlayers.filter(p => p.id !== myId).map(player => (
+                            <Button
+                              key={player.id}
+                              variant="outline"
+                              size="sm"
+                              className={`w-full border-slate-700 text-white hover:bg-slate-700 justify-start ${detectiveT1 === player.id || detectiveT2 === player.id ? "bg-indigo-800 border-indigo-500" : ""}`}
+                              onClick={() => {
+                                if (!detectiveT1 || detectiveT1 === player.id) setDetectiveT1(player.id);
+                                else if (!detectiveT2 || detectiveT2 === player.id) setDetectiveT2(player.id);
+                                else { setDetectiveT1(player.id); setDetectiveT2(null); }
+                              }}
+                            >{player.name}</Button>
+                          ))}
+                          {detectiveT1 && detectiveT2 && (
+                            <Button
+                              size="sm"
+                              className="w-full bg-indigo-600 hover:bg-indigo-700"
+                              onClick={() => {
+                                socket?.emit("detective_action", { target1Id: detectiveT1, target2Id: detectiveT2 });
+                                setDetectiveSubmitted(true);
+                              }}
+                            >조사 제출</Button>
+                          )}
+                        </div>
+                      )
                     ) : actionSubmitted ? (
                       <p className="text-green-400 text-sm">행동이 제출되었습니다.</p>
                     ) : (
                       <div className="space-y-2">
                         <p className="text-slate-300 text-xs mb-2">
-                          {myRole.role === "마피아" || myRole.role === "스파이" || myRole.role === "암살자"
+                          {["마피아","스파이","암살자","폭탄마","저격수"].includes(myRole.role)
                             ? "공격 대상 선택:"
-                            : myRole.role === "의사"
+                            : myRole.role === "의사" || myRole.role === "보디가드"
                             ? "보호 대상 선택:"
                             : myRole.role === "경찰"
                             ? "조사 대상 선택:"
+                            : myRole.role === "독살자"
+                            ? "독 투여 대상 선택:"
                             : "제거 대상 선택:"}
                         </p>
                         {alivePlayers
                           .filter(p => {
-                            if (myRole.role === "마피아" || myRole.role === "스파이" || myRole.role === "암살자") {
+                            if (["마피아","스파이","암살자","폭탄마","저격수","독살자"].includes(myRole.role)) {
                               return !myRole.mafiaTeam?.some(m => m.id === p.id);
+                            }
+                            if (["의사","보디가드","경찰"].includes(myRole.role)) {
+                              return p.id !== myId;
                             }
                             return true;
                           })
@@ -699,6 +773,40 @@ export default function Game() {
               </motion.div>
             )}
           </AnimatePresence>
+
+          {/* Sniper Day Action */}
+          {phase === "day" && myRole?.role === "저격수" && isAlive && !roomState?.sniperUsed && (
+            <Card className="bg-red-950 border-red-800">
+              <CardContent className="pt-4">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="w-full border-red-600 text-red-300 hover:bg-red-900"
+                  onClick={() => setShowSniperPicker(!showSniperPicker)}
+                  data-testid="button-sniper-shoot"
+                >
+                  🎯 저격 사용 (1회 한정)
+                </Button>
+                {showSniperPicker && (
+                  <div className="mt-2 space-y-1">
+                    {alivePlayers.filter(p => p.id !== myId && !myRole.mafiaTeam?.some(m => m.id === p.id)).map(p => (
+                      <Button
+                        key={p.id}
+                        variant="ghost"
+                        size="sm"
+                        className="w-full text-red-200 hover:bg-red-900 justify-start"
+                        onClick={() => {
+                          socket?.emit("sniper_shot", { targetId: p.id });
+                          setShowSniperPicker(false);
+                        }}
+                        data-testid={`button-sniper-target-${p.id}`}
+                      >{p.name}</Button>
+                    ))}
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+          )}
 
           {/* Reporter Day Action */}
           {phase === "day" && myRole?.role === "기자" && isAlive && !reporterUsed && (

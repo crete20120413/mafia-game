@@ -11,7 +11,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { useToast } from "@/hooks/use-toast";
 import { Copy, Users, Crown, Send, Shield, Sword, HelpCircle } from "lucide-react";
 
-type RoleName = "경찰" | "의사" | "시민" | "마피아" | "스파이" | "암살자" | "광대" | "기자" | "연쇄살인마";
+type RoleName = "경찰" | "의사" | "시민" | "보디가드" | "시장" | "탐정" | "마피아" | "스파이" | "암살자" | "폭탄마" | "독살자" | "저격수" | "광대" | "기자" | "연쇄살인마" | "배신자" | "생존자" | "저주받은자";
 
 interface Player {
   id: string;
@@ -52,11 +52,20 @@ const ROLE_DESCRIPTIONS: Record<RoleName, { team: string; ability: string; color
   광대: { team: "중립", ability: "낮 투표로 처형당하면 승리합니다!", color: "text-amber-400" },
   기자: { team: "중립", ability: "낮에 한 번 특정 플레이어의 직업을 공개합니다.", color: "text-amber-400" },
   연쇄살인마: { team: "중립", ability: "독자적으로 밤에 한 명을 제거합니다. 마피아 공격에 면역입니다.", color: "text-amber-400" },
+  보디가드: { team: "시민팀", ability: "밤에 한 명을 보호합니다. 마피아가 그 사람을 공격하면 보디가드가 대신 사망합니다.", color: "text-blue-400" },
+  시장: { team: "시민팀", ability: "자신의 투표가 2표로 계산됩니다. 별도 야간 행동 없음.", color: "text-blue-400" },
+  탐정: { team: "시민팀", ability: "밤에 두 플레이어를 지정해 같은 팀인지 확인합니다.", color: "text-blue-400" },
+  폭탄마: { team: "마피아팀", ability: "처형당할 때 무작위 생존 비마피아 1명이 함께 폭사합니다.", color: "text-red-400" },
+  독살자: { team: "마피아팀", ability: "밤에 한 명에게 독을 투여합니다. 다음 날 사망하며 의사로 구할 수 없습니다.", color: "text-red-400" },
+  저격수: { team: "마피아팀", ability: "낮에 1회 한정으로 타겟을 즉시 사살할 수 있습니다.", color: "text-red-400" },
+  배신자: { team: "중립", ability: "마피아팀이 승리하면 함께 승리합니다. 경찰 조사 시 마피아로 나타납니다.", color: "text-amber-400" },
+  생존자: { team: "중립", ability: "게임 종료 시 살아있으면 독립 승리합니다.", color: "text-amber-400" },
+  저주받은자: { team: "중립", ability: "처형당하면 자신에게 투표한 플레이어 중 무작위 1명이 함께 사망합니다.", color: "text-amber-400" },
 };
 
-const MAFIA_ROLES: RoleName[] = ["마피아", "스파이", "암살자"];
-const NEUTRAL_ROLES: RoleName[] = ["광대", "기자", "연쇄살인마"];
-const CITIZEN_SPECIAL_ROLES: RoleName[] = ["경찰", "의사"];
+const MAFIA_ROLES: RoleName[] = ["마피아", "스파이", "암살자", "폭탄마", "독살자", "저격수"];
+const NEUTRAL_ROLES: RoleName[] = ["광대", "기자", "연쇄살인마", "배신자", "생존자", "저주받은자"];
+const CITIZEN_SPECIAL_ROLES: RoleName[] = ["경찰", "의사", "보디가드", "시장", "탐정"];
 
 export default function Room() {
   const { roomCode } = useParams<{ roomCode: string }>();

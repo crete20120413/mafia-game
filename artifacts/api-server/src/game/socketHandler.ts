@@ -12,6 +12,7 @@ import {
   getRoomPublicState,
 } from "./gameManager.js";
 import { RoleName, ROLE_DEFINITIONS } from "./types.js";
+import type { Player } from "./types.js";
 import { logger } from "../lib/logger.js";
 
 const NIGHT_DURATION = 30000;
@@ -143,9 +144,18 @@ export function setupSocketHandlers(io: Server): void {
       switch (player.role) {
         case "마피아":
         case "스파이":
-        case "암살자":
+        case "폭탄마":
+        case "저격수":
           if (targetId) room.nightActions.mafiaTarget = targetId;
-          if (player.role === "암살자" && targetId) room.nightActions.assassinTarget = targetId;
+          break;
+        case "암살자":
+          if (targetId) {
+            room.nightActions.mafiaTarget = targetId;
+            room.nightActions.assassinTarget = targetId;
+          }
+          break;
+        case "독살자":
+          if (targetId) room.nightActions.poisonTarget = targetId;
           break;
         case "의사":
           if (targetId) room.nightActions.doctorTarget = targetId;
@@ -155,6 +165,9 @@ export function setupSocketHandlers(io: Server): void {
           break;
         case "연쇄살인마":
           if (targetId) room.nightActions.serialKillerTarget = targetId;
+          break;
+        case "보디가드":
+          if (targetId) room.nightActions.bodyguardTarget = targetId;
           break;
       }
 
@@ -191,6 +204,54 @@ export function setupSocketHandlers(io: Server): void {
         room.phaseTimer = setTimeout(() => {
           endVotePhase(io, roomCode);
         }, 3000);
+      }
+    });
+
+    socket.on("detective_action", ({ target1Id, target2Id }: { target1Id: string; target2Id: string }) => {
+      const roomCode = playerRooms.get(socket.id);
+      if (!roomCode) return;
+      const room = getRoom(roomCode);
+      if (!room || room.phase !== "night") return;
+
+      const player = room.players.get(socket.id);
+      if (!player || !player.isAlive || player.role !== "탐정") return;
+
+      room.nightActions.detectiveTarget1 = target1Id;
+      room.nightActions.detectiveTarget2 = target2Id;
+      socket.emit("action_confirmed", { message: "탐정 조사가 제출되었습니다." });
+    });
+
+    socket.on("sniper_shot", ({ targetId }: { targetId: string }) => {
+      const roomCode = playerRooms.get(socket.id);
+      if (!roomCode) return;
+      const room = getRoom(roomCode);
+      if (!room || room.phase !== "day") return;
+
+      const player = room.players.get(socket.id);
+      if (!player || !player.isAlive || player.role !== "저격수") return;
+      if (room.sniperUsed) return;
+
+      const target = room.players.get(targetId);
+      if (!target || !target.isAlive) return;
+
+      target.isAlive = false;
+      room.sniperUsed = true;
+
+      io.to(roomCode).emit("chat_message", {
+        senderId: "system",
+        senderName: "시스템",
+        message: `저격수가 ${target.name}님을 사살했습니다!`,
+        timestamp: Date.now(),
+      });
+      io.to(roomCode).emit("room_update", getRoomPublicState(room));
+
+      room.players.forEach((p, pid) => {
+        if (!p.isAlive) sendSpectatorRoles(io, roomCode, pid);
+      });
+
+      const winResult = checkWinCondition(room);
+      if (winResult.gameOver) {
+        endGame(io, roomCode, winResult.winner!, winResult.winnerTeam!);
       }
     });
 
@@ -372,6 +433,7 @@ function startNightPhase(io: Server, roomCode: string): void {
   room.phase = "night";
   room.reporterReveal = undefined;
   room.skipRequests = new Set();
+  room.nightActions = {};
   io.to(roomCode).emit("phase_change", {
     phase: "night",
     round: room.round,
@@ -407,6 +469,20 @@ function endNightPhase(io: Server, roomCode: string): void {
       io.to(police.id).emit("police_result", {
         targetName: target.name,
         isMafia: result.isMafia,
+      });
+    }
+  }
+
+  const detective = Array.from(room.players.values()).find((p) => p.role === "탐정" && p.isAlive);
+  if (detective && room.nightActions.detectiveResult) {
+    const dr = room.nightActions.detectiveResult;
+    const t1 = room.players.get(dr.target1Id);
+    const t2 = room.players.get(dr.target2Id);
+    if (t1 && t2) {
+      io.to(detective.id).emit("detective_result", {
+        target1Name: t1.name,
+        target2Name: t2.name,
+        sameTeam: dr.sameTeam,
       });
     }
   }
@@ -469,6 +545,12 @@ function endVotePhase(io: Server, roomCode: string): void {
   const result = processVote(room);
   result.messages.forEach((msg) => room.log.push(`[${room.round}라운드 낮] ${msg}`));
 
+  // Send spectator roles for all newly dead players (eliminated + extra deaths)
+  const newDeadIds = new Set<string>();
+  if (result.eliminated) newDeadIds.add(result.eliminated.id);
+  result.extraDeaths.forEach((p: Player) => newDeadIds.add(p.id));
+  newDeadIds.forEach((id) => sendSpectatorRoles(io, roomCode, id));
+
   if (result.eliminated?.role === "광대") {
     io.to(roomCode).emit("vote_result", {
       messages: [...result.messages, "광대가 처형되어 광대의 승리입니다!"],
@@ -489,7 +571,7 @@ function endVotePhase(io: Server, roomCode: string): void {
   });
 
   room.players.forEach((player, playerId) => {
-    if (!player.isAlive) {
+    if (!player.isAlive && !newDeadIds.has(playerId)) {
       sendSpectatorRoles(io, roomCode, playerId);
     }
   });
@@ -520,10 +602,23 @@ function endGame(io: Server, roomCode: string, winner: string, winnerTeam: strin
     isAlive: p.isAlive,
   }));
 
+  // Bonus winners: 생존자 (alive at end), 배신자 (alive when mafia wins)
+  const bonusWinners: { id: string; name: string; role: string }[] = [];
+  room.players.forEach((p) => {
+    if (!p.isAlive) return;
+    if (p.role === "생존자") {
+      bonusWinners.push({ id: p.id, name: p.name, role: p.role });
+    }
+    if (p.role === "배신자" && winnerTeam === "mafia") {
+      bonusWinners.push({ id: p.id, name: p.name, role: p.role });
+    }
+  });
+
   io.to(roomCode).emit("game_over", {
     winner,
     winnerTeam,
     allRoles,
+    bonusWinners,
     roomState: getRoomPublicState(room),
   });
 }

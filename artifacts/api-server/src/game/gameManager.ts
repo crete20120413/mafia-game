@@ -1,4 +1,4 @@
-import { GameRoom, Player, RoleName, ROLE_DEFINITIONS, NightActions } from "./types.js";
+import { GameRoom, Player, RoleName, ROLE_DEFINITIONS } from "./types.js";
 
 const rooms = new Map<string, GameRoom>();
 
@@ -41,6 +41,7 @@ export function createRoom(hostId: string, hostName: string): GameRoom {
     skipRequests: new Set(),
     log: [],
     lastNightResult: [],
+    sniperUsed: false,
   };
 
   rooms.set(roomCode, room);
@@ -157,6 +158,8 @@ export function startGame(room: GameRoom): void {
   room.votes = new Map();
   room.log = [];
   room.lastNightResult = [];
+  room.sniperUsed = false;
+  room.poisonedPlayerId = undefined;
   assignRoles(room);
 }
 
@@ -164,13 +167,30 @@ export function processNightActions(room: GameRoom): string[] {
   const messages: string[] = [];
   const { nightActions } = room;
 
+  // Kill previously poisoned player (독살자 from last round)
+  if (room.poisonedPlayerId) {
+    const poisoned = room.players.get(room.poisonedPlayerId);
+    if (poisoned && poisoned.isAlive) {
+      poisoned.isAlive = false;
+      messages.push(`${poisoned.name}님이 독살자의 독에 의해 쓰러졌습니다.`);
+    }
+    room.poisonedPlayerId = undefined;
+  }
+
   let mafiaKillId = nightActions.mafiaTarget;
   const doctorSaveId = nightActions.doctorTarget;
   const serialKillId = nightActions.serialKillerTarget;
   const assassinTargetId = nightActions.assassinTarget;
+  const bodyguardTargetId = nightActions.bodyguardTarget;
+  const poisonTargetId = nightActions.poisonTarget;
+  const detectiveT1 = nightActions.detectiveTarget1;
+  const detectiveT2 = nightActions.detectiveTarget2;
 
-  const serialKiller = Array.from(room.players.values()).find((p) => p.role === "연쇄살인마" && p.isAlive);
+  const serialKiller = Array.from(room.players.values()).find(
+    (p) => p.role === "연쇄살인마" && p.isAlive
+  );
 
+  // Serial killer action
   if (serialKillId) {
     if (mafiaKillId === serialKiller?.id) {
       mafiaKillId = undefined;
@@ -183,10 +203,27 @@ export function processNightActions(room: GameRoom): string[] {
     }
   }
 
+  // Mafia kill with bodyguard / doctor protection
   if (mafiaKillId) {
     const target = room.players.get(mafiaKillId);
     if (target && target.isAlive) {
-      if (doctorSaveId === mafiaKillId) {
+      if (bodyguardTargetId === mafiaKillId) {
+        const bodyguard = Array.from(room.players.values()).find(
+          (p) => p.role === "보디가드" && p.isAlive
+        );
+        if (bodyguard) {
+          bodyguard.isAlive = false;
+          messages.push(`보디가드가 ${target.name}님을 지키다 사망했습니다!`);
+        } else {
+          // Bodyguard already dead, fall through to doctor/regular check
+          if (doctorSaveId === mafiaKillId) {
+            messages.push(`의사가 ${target.name}님을 살렸습니다!`);
+          } else {
+            target.isAlive = false;
+            messages.push(`${target.name}님이 마피아에게 희생되었습니다.`);
+          }
+        }
+      } else if (doctorSaveId === mafiaKillId) {
         messages.push(`의사가 ${target.name}님을 살렸습니다!`);
       } else {
         target.isAlive = false;
@@ -195,27 +232,47 @@ export function processNightActions(room: GameRoom): string[] {
     }
   }
 
-  if (assassinTargetId && nightActions.assassinTarget) {
+  // Mark poison for next morning
+  if (poisonTargetId) {
+    room.poisonedPlayerId = poisonTargetId;
+  }
+
+  // Track assassin's victim for when they're executed
+  if (assassinTargetId) {
     room.assassinVictim = assassinTargetId;
   }
 
-  if (nightActions.policeTarget && nightActions.policeResult === undefined) {
+  // Police investigation
+  if (nightActions.policeTarget) {
     const target = room.players.get(nightActions.policeTarget);
     if (target) {
       const isSpy = target.role === "스파이";
-      const isMafia = target.team === "mafia" && !isSpy;
-      room.nightActions.policeResult = {
+      const isTraitor = target.role === "배신자";
+      const isMafia = (target.team === "mafia" && !isSpy) || isTraitor;
+      nightActions.policeResult = {
         targetId: nightActions.policeTarget,
         isMafia,
       };
     }
   }
 
-  if (!mafiaKillId && !serialKillId) {
+  // Detective investigation
+  if (detectiveT1 && detectiveT2) {
+    const t1 = room.players.get(detectiveT1);
+    const t2 = room.players.get(detectiveT2);
+    if (t1 && t2) {
+      nightActions.detectiveResult = {
+        target1Id: detectiveT1,
+        target2Id: detectiveT2,
+        sameTeam: t1.team === t2.team,
+      };
+    }
+  }
+
+  if (!mafiaKillId && !serialKillId && !poisonTargetId) {
     messages.push("아무도 희생되지 않은 평화로운 밤이었습니다.");
   }
 
-  room.nightActions = {};
   return messages;
 }
 
@@ -223,14 +280,18 @@ export function processVote(room: GameRoom): {
   eliminated?: Player;
   isTie: boolean;
   messages: string[];
+  extraDeaths: Player[];
 } {
+  // Count votes with 시장 getting 2 votes
   const voteCounts = new Map<string, number>();
-  for (const targetId of room.votes.values()) {
-    voteCounts.set(targetId, (voteCounts.get(targetId) ?? 0) + 1);
+  for (const [voterId, targetId] of room.votes) {
+    const voter = room.players.get(voterId);
+    const weight = voter?.role === "시장" ? 2 : 1;
+    voteCounts.set(targetId, (voteCounts.get(targetId) ?? 0) + weight);
   }
 
   if (voteCounts.size === 0) {
-    return { isTie: true, messages: ["아무도 처형되지 않았습니다."] };
+    return { isTie: true, messages: ["아무도 처형되지 않았습니다."], extraDeaths: [] };
   }
 
   let maxVotes = 0;
@@ -245,29 +306,59 @@ export function processVote(room: GameRoom): {
   }
 
   if (topCandidates.length > 1) {
-    return { isTie: true, messages: ["동점으로 아무도 처형되지 않았습니다."] };
+    return { isTie: true, messages: ["동점으로 아무도 처형되지 않았습니다."], extraDeaths: [] };
   }
 
   const eliminatedId = topCandidates[0];
   const eliminated = room.players.get(eliminatedId);
   const messages: string[] = [];
+  const extraDeaths: Player[] = [];
 
   if (eliminated) {
     eliminated.isAlive = false;
     messages.push(`${eliminated.name}님이 처형되었습니다. (${eliminated.role})`);
 
+    // 암살자: drags a target along
     if (eliminated.role === "암살자" && room.assassinVictim) {
       const victim = room.players.get(room.assassinVictim);
       if (victim && victim.isAlive) {
         victim.isAlive = false;
         messages.push(`암살자가 처형되며 ${victim.name}님을 함께 데려갔습니다!`);
+        extraDeaths.push(victim);
+      }
+    }
+
+    // 폭탄마: kills a random non-mafia player on execution
+    if (eliminated.role === "폭탄마") {
+      const candidates = Array.from(room.players.values()).filter(
+        (p) => p.isAlive && p.team !== "mafia"
+      );
+      if (candidates.length > 0) {
+        const victim = candidates[Math.floor(Math.random() * candidates.length)];
+        victim.isAlive = false;
+        messages.push(`폭탄마가 처형되며 ${victim.name}님도 함께 폭사했습니다!`);
+        extraDeaths.push(victim);
+      }
+    }
+
+    // 저주받은자: kills a random voter on execution
+    if (eliminated.role === "저주받은자") {
+      const voters = Array.from(room.votes.entries())
+        .filter(([, targetId]) => targetId === eliminatedId)
+        .map(([voterId]) => room.players.get(voterId))
+        .filter((p): p is Player => !!p && p.isAlive);
+      if (voters.length > 0) {
+        const cursedVictim = voters[Math.floor(Math.random() * voters.length)];
+        cursedVictim.isAlive = false;
+        messages.push(`저주받은자의 저주로 ${cursedVictim.name}님이 함께 사망했습니다!`);
+        extraDeaths.push(cursedVictim);
       }
     }
 
     room.assassinVictim = undefined;
   }
 
-  return { eliminated, isTie: false, messages };
+  return { eliminated, isTie: false, messages, extraDeaths };
 }
 
 export function checkWinCondition(room: GameRoom): {
@@ -278,23 +369,29 @@ export function checkWinCondition(room: GameRoom): {
   const alive = Array.from(room.players.values()).filter((p) => p.isAlive);
   const aliveMafia = alive.filter((p) => p.team === "mafia");
   const aliveCitizen = alive.filter((p) => p.team === "citizen");
-  const aliveNeutral = alive.filter((p) => p.team === "neutral");
   const aliveSerialKiller = alive.filter((p) => p.role === "연쇄살인마");
 
-  if (aliveSerialKiller.length > 0 && alive.length === 1) {
+  // Exclude roles that fight on the mafia's side from citizen-counting
+  const aliveNeutralAgainstMafia = alive.filter(
+    (p) => p.team === "neutral" && p.role !== "연쇄살인마" && p.role !== "배신자"
+  );
+
+  // Serial killer solo win
+  if (aliveSerialKiller.length > 0 && alive.length === aliveSerialKiller.length) {
     return { gameOver: true, winner: "연쇄살인마", winnerTeam: "neutral" };
   }
 
+  // Citizens win when no mafia and no serial killer remain
   if (aliveMafia.length === 0 && aliveSerialKiller.length === 0) {
     return { gameOver: true, winner: "시민팀", winnerTeam: "citizen" };
   }
 
-  if (aliveMafia.length >= aliveCitizen.length + aliveNeutral.filter(p => p.role !== "연쇄살인마").length) {
-    return { gameOver: true, winner: "마피아팀", winnerTeam: "mafia" };
-  }
-
-  if (aliveSerialKiller.length > 0 && alive.length === aliveSerialKiller.length + aliveMafia.length && aliveMafia.length === 0) {
-    return { gameOver: true, winner: "연쇄살인마", winnerTeam: "neutral" };
+  // Mafia wins when they equal or outnumber the opposing side
+  const opposing = aliveCitizen.length + aliveNeutralAgainstMafia.length;
+  if (aliveMafia.length >= opposing && opposing >= 0) {
+    if (aliveMafia.length > 0) {
+      return { gameOver: true, winner: "마피아팀", winnerTeam: "mafia" };
+    }
   }
 
   return { gameOver: false };
@@ -328,6 +425,7 @@ export function getRoomPublicState(room: GameRoom, requesterId?: string) {
     selectedMafiaRoles: room.selectedMafiaRoles,
     selectedNeutralRoles: room.selectedNeutralRoles,
     selectedCitizenRoles: room.selectedCitizenRoles,
+    sniperUsed: room.sniperUsed,
     players,
     log: room.log,
     lastNightResult: room.lastNightResult,
